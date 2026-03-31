@@ -1,6 +1,7 @@
 ﻿using Microsoft.ML;
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace MLApp
 {
@@ -9,10 +10,10 @@ namespace MLApp
         static void Main(string[] args)
         {
             string directory = @"..\..\..\sample_log.txt";
-            var LogArray = ParseLogFile(directory);
+            var logArray = ParseLogFile(directory);
 
             var mlContext = new MLContext();
-            IDataView dataView = mlContext.Data.LoadFromEnumerable(LogArray);
+            IDataView dataView = mlContext.Data.LoadFromEnumerable(logArray);
 
             var trainedModel = TrainModel(mlContext, dataView);
             SaveModel(mlContext, trainedModel, dataView);
@@ -54,7 +55,7 @@ namespace MLApp
         {
             List<LogEntry> EntryArray = new List<LogEntry>();
             using StreamReader sr = new StreamReader(directory);
-
+            var regex = new Regex(@"\[(?<timestamp>.*?)\]\s(?<type>\w+)\s(?<message>.*)");
             string line = sr.ReadLine();
 
             while (line != null)
