@@ -1,5 +1,6 @@
 ﻿using Microsoft.ML;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
@@ -18,11 +19,27 @@ namespace MLApp
             var trainedModel = TrainModel(mlContext, dataView);
             SaveModel(mlContext, trainedModel, dataView);
 
-            var logMessage = new LogEntry { MessageType = "Warning", Message = "Server crashed" };
-            var predictionEngine = mlContext.Model.CreatePredictionEngine<LogEntry, LogAnalyzedOutput>(trainedModel);
-            PredictOutcome(mlContext, predictionEngine, logMessage);
+            while (true)
+            {
+                Console.WriteLine("Select one option:\n1. Manual \n2. Read from file");
+                string response = Console.ReadLine();
+                if (response == "1")
+                {
+                    Console.WriteLine("Log message structure: [2026-03-30 10:00:31] WARN CPU usage high");
+                    string userInput = Console.ReadLine();
+
+                    var logMessage = ParseMessage(userInput);
+                    var predictionEngine = mlContext.Model.CreatePredictionEngine<LogEntry, LogAnalyzedOutput>(trainedModel);
+                    PredictOutcome(mlContext, predictionEngine, logMessage);
+                }
+                else if (response == "2")
+                {
+                    //Todo - load file 
+                }
+                else Console.WriteLine("Invalid input, try again.");
+            }           
         }
-      
+        
         private static ITransformer TrainModel(MLContext mlContext, IDataView dataView)
         {
             var pipeline = mlContext.Transforms.Text.FeaturizeText(outputColumnName: "Message", inputColumnName: nameof(LogEntry.Message))
@@ -55,25 +72,12 @@ namespace MLApp
         {
             List<LogEntry> EntryArray = new List<LogEntry>();
             using StreamReader sr = new StreamReader(directory);
-            var regex = new Regex(@"\[(?<timestamp>.*?)\]\s(?<type>\w+)\s(?<message>.*)");
+            //var regex = new Regex(@"\[(?<timestamp>.*?)\]\s(?<type>\w+)\s(?<message>.*)");
             string line = sr.ReadLine();
 
             while (line != null)
-            { //log structure: [2026-03-30 10:00:31] WARN CPU usage high
-                string timestamp = line.Substring(0, 19); //not used for anything at the moment
-
-                int infoStart = timestamp.Length + 1;
-                int infoEnd = line.IndexOf(' ', infoStart);
-                string messageType = line.Substring(infoStart, infoEnd - infoStart).Trim().ToUpper();
-
-                string message = line.Substring(infoEnd + 1).Trim();
-
-                LogEntry newLogRow = new LogEntry
-                {
-                    MessageType = messageType,
-                    Message = message,
-                    IsError = messageType == "ERROR" ? true : false
-                };
+            { 
+                LogEntry newLogRow = ParseMessage(line);
 
                 EntryArray.Add(newLogRow);
 
@@ -81,5 +85,34 @@ namespace MLApp
             }
             return EntryArray;
         }
+
+        private static LogEntry ParseMessage(string logLine)
+        {
+            string timestamp = logLine.Substring(0, 19); //not used for anything at the moment
+
+            int infoStart = timestamp.Length + 1;
+            int infoEnd = logLine.IndexOf(' ', infoStart);
+            string messageType = logLine.Substring(infoStart, infoEnd - infoStart).Trim().ToUpper();
+
+            string message = logLine.Substring(infoEnd + 1).Trim();
+
+            LogEntry newLogRow = new LogEntry
+            {
+                MessageType = messageType,
+                Message = message,
+                IsError = messageType == "ERROR" ? true : false  //TODO: rethink logic as error != anomaly
+            };
+
+            return newLogRow;
+        }
     }
 }
+//Logic:
+//IF anomaly AND InfoType == INFO
+//→ "Unexpected failure message in INFO log"
+
+//IF anomaly AND unknown pattern
+//→ "Rare or unseen log message"
+
+//IF not anomaly
+//→ "Matches known log patterns"
