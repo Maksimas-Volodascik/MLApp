@@ -1,8 +1,11 @@
 ﻿using Microsoft.ML;
+using Microsoft.ML.Transforms.Text;
 using System.Diagnostics;
+using System.Diagnostics.Contracts;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text.RegularExpressions;
+
 
 namespace MLApp
 {
@@ -19,6 +22,8 @@ namespace MLApp
             var trainedModel = TrainModel(mlContext, dataView);
             SaveModel(mlContext, trainedModel, dataView);
 
+            var predictionEngine = mlContext.Model.CreatePredictionEngine<LogEntry, LogAnalyzedOutput>(trainedModel);
+
             while (true)
             {
                 Console.WriteLine("Select one option:\n1. Manual \n2. Read from file");
@@ -29,12 +34,32 @@ namespace MLApp
                     string userInput = Console.ReadLine();
 
                     var logMessage = ParseMessage(userInput);
-                    var predictionEngine = mlContext.Model.CreatePredictionEngine<LogEntry, LogAnalyzedOutput>(trainedModel);
+                    
                     PredictOutcome(mlContext, predictionEngine, logMessage);
                 }
                 else if (response == "2")
                 {
-                    //Todo - load file 
+                    string currentDir = Directory.GetCurrentDirectory();
+                    //string[] url = currentDir.Split("\\", StringSplitOptions.RemoveEmptyEntries);
+                    //string lastDirectory = url.Length > 0 ? url[^1] : "";
+                    string[] files = System.IO.Directory.GetFiles(currentDir);
+                    foreach (var file in files)
+                    {
+                        if (file.IndexOf("data.txt") > 0)
+                        {
+                            var parsedFile = ParseLogFile(file);
+                            foreach (var logRow in parsedFile)
+                            {
+                                PredictOutcome(mlContext, predictionEngine, logRow);
+                            }
+                            Console.WriteLine("Is the output correct?");
+                            var outputAnswer = Console.ReadLine().ToLower();
+                            if (outputAnswer.Equals("yes"))
+                            {
+
+                            }
+                        }
+                    }
                 }
                 else Console.WriteLine("Invalid input, try again.");
             }           
@@ -84,6 +109,11 @@ namespace MLApp
                 line = sr.ReadLine();
             }
             return EntryArray;
+        }
+
+        private static void AppendTrainingFile()
+        {
+            // append correct messages to sample_log.txt
         }
 
         private static LogEntry ParseMessage(string logLine)
