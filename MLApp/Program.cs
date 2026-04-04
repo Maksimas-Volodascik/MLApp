@@ -3,6 +3,7 @@ using Microsoft.ML.Transforms.Text;
 using System.Diagnostics;
 using System.Diagnostics.Contracts;
 using System.Diagnostics.Metrics;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
@@ -13,16 +14,25 @@ namespace MLApp
     {
         static void Main(string[] args)
         {
-            string directory = @"..\..\..\sample_log.txt";
-            var logArray = ParseLogFile(directory);
+            List<LogEntry> logArray = ParseLogFile("training_data.txt", "training");
 
-            var mlContext = new MLContext();
-            IDataView dataView = mlContext.Data.LoadFromEnumerable(logArray);
+            MLContext mlContext = new MLContext();
+            
+            var splitData = mlContext.Data.TrainTestSplit(mlContext.Data.LoadFromEnumerable(logArray), testFraction: 0.2);
+            IDataView trainingData = splitData.TrainSet;
 
-            var trainedModel = TrainModel(mlContext, dataView);
-            SaveModel(mlContext, trainedModel, dataView);
+            var trainedModel = TrainModel(mlContext, trainingData);
+            SaveModel(mlContext, trainedModel, trainingData);
 
             var predictionEngine = mlContext.Model.CreatePredictionEngine<LogEntry, LogAnalyzedOutput>(trainedModel);
+
+            //Evaluate Model
+            IDataView transformedTestData = trainedModel.Transform(splitData.TestSet);
+            var metrics = mlContext.MulticlassClassification.Evaluate(transformedTestData, labelColumnName: "Label", predictedLabelColumnName: "PredictedLabel");
+
+            Console.WriteLine($"MacroAccuracy: {metrics.MacroAccuracy:F2}");
+            Console.WriteLine($"MicroAccuracy: {metrics.MicroAccuracy:F2}");
+            Console.WriteLine($"LogLoss: {metrics.LogLoss:F2}");
 
             while (true)
             {
@@ -33,32 +43,22 @@ namespace MLApp
                     Console.WriteLine("Log message structure: [2026-03-30 10:00:31] WARN CPU usage high");
                     string userInput = Console.ReadLine();
 
-                    var logMessage = ParseMessage(userInput);
+                    var logMessage = ParseMessage(userInput,"prediction");
                     
                     PredictOutcome(mlContext, predictionEngine, logMessage);
                 }
                 else if (response == "2")
                 {
-                    string currentDir = Directory.GetCurrentDirectory();
-                    //string[] url = currentDir.Split("\\", StringSplitOptions.RemoveEmptyEntries);
-                    //string lastDirectory = url.Length > 0 ? url[^1] : "";
-                    string[] files = System.IO.Directory.GetFiles(currentDir);
-                    foreach (var file in files)
+                    var parsedFile = ParseLogFile("data.txt", "prediction");
+                    foreach (var logRow in parsedFile)
                     {
-                        if (file.IndexOf("data.txt") > 0)
-                        {
-                            var parsedFile = ParseLogFile(file);
-                            foreach (var logRow in parsedFile)
-                            {
-                                PredictOutcome(mlContext, predictionEngine, logRow);
-                            }
-                            Console.WriteLine("Is the output correct?");
-                            var outputAnswer = Console.ReadLine().ToLower();
-                            if (outputAnswer.Equals("yes"))
-                            {
+                        PredictOutcome(mlContext, predictionEngine, logRow);
+                    }
+                    Console.WriteLine("Is the output correct?");
+                    var outputAnswer = Console.ReadLine().ToLower();
+                    if (outputAnswer.Equals("yes"))
+                    {
 
-                            }
-                        }
                     }
                 }
                 else Console.WriteLine("Invalid input, try again.");
@@ -67,10 +67,11 @@ namespace MLApp
         
         private static ITransformer TrainModel(MLContext mlContext, IDataView dataView)
         {
-            var pipeline = mlContext.Transforms.Text.FeaturizeText(outputColumnName: "Message", inputColumnName: nameof(LogEntry.Message))
-                .Append(mlContext.Transforms.Categorical.OneHotEncoding(inputColumnName: "MessageType", outputColumnName: nameof(LogEntry.MessageType)))
-                .Append(mlContext.Transforms.Concatenate("Features", "Message", "MessageType"))
-                .Append(mlContext.BinaryClassification.Trainers.SdcaLogisticRegression(labelColumnName: nameof(LogEntry.IsError), featureColumnName: "Features"));
+            var pipeline = mlContext.Transforms.Conversion.MapValueToKey(outputColumnName: "Label", inputColumnName: nameof(LogEntry.MessageType))
+                .Append(mlContext.Transforms.Text.FeaturizeText(outputColumnName: "MessageFeaturized", inputColumnName: nameof(LogEntry.Message)))
+                .Append(mlContext.Transforms.Concatenate("Features", "MessageFeaturized"))
+                .Append(mlContext.MulticlassClassification.Trainers.SdcaMaximumEntropy(labelColumnName: "Label", featureColumnName: "Features"))
+                .Append(mlContext.Transforms.Conversion.MapKeyToValue(inputColumnName: "PredictedLabel", outputColumnName: "PredictedLabel"));
 
             return pipeline.Fit(dataView);
         }
@@ -86,63 +87,61 @@ namespace MLApp
             mlContext.Model.Save(trainedModel, dataView.Schema, modelPath);
         }
 
-        private static void PredictOutcome(MLContext mlContext, PredictionEngine<LogEntry,LogAnalyzedOutput> predictionEngine ,LogEntry logEntry)
+        private static void PredictOutcome(MLContext mlContext, PredictionEngine<LogEntry, LogAnalyzedOutput> predictionEngine ,LogEntry logEntry)
         {
             LogAnalyzedOutput prediction = predictionEngine.Predict(logEntry);
 
-            Console.WriteLine($"Prediction anomaly: {prediction.IsAnomaly} with the probability: {prediction.Probability}");
+            Console.WriteLine(prediction.PredictedLabel.Equals(logEntry.MessageType.ToLower()) ? "It is not anomaly" : "It is anomaly");
+            Console.WriteLine("Type should be: " + prediction.PredictedLabel);
         }
 
-        private static List<LogEntry> ParseLogFile(string directory)
+        private static List<LogEntry> ParseLogFile(string directory, string type)
         {
             List<LogEntry> EntryArray = new List<LogEntry>();
             using StreamReader sr = new StreamReader(directory);
-            //var regex = new Regex(@"\[(?<timestamp>.*?)\]\s(?<type>\w+)\s(?<message>.*)");
             string line = sr.ReadLine();
 
             while (line != null)
-            { 
-                LogEntry newLogRow = ParseMessage(line);
-
-                EntryArray.Add(newLogRow);
-
+            {
+                if (!line.Equals("MessageType,Message,IsAnomaly")){
+                    LogEntry newLogRow = ParseMessage(line,type);
+                    EntryArray.Add(newLogRow);
+                }
                 line = sr.ReadLine();
             }
             return EntryArray;
         }
 
-        private static void AppendTrainingFile()
+        private static LogEntry ParseMessage(string logLine, string type)
         {
-            // append correct messages to sample_log.txt
-        }
+            LogEntry newLogRow = new LogEntry();
 
-        private static LogEntry ParseMessage(string logLine)
-        {
-            string timestamp = logLine.Substring(0, 19); //not used for anything at the moment
-
-            int infoStart = timestamp.Length + 1;
-            int infoEnd = logLine.IndexOf(' ', infoStart);
-            string messageType = logLine.Substring(infoStart, infoEnd - infoStart).Trim().ToUpper();
-
-            string message = logLine.Substring(infoEnd + 1).Trim();
-
-            LogEntry newLogRow = new LogEntry
+            if (type.Equals("training"))
             {
-                MessageType = messageType,
-                Message = message,
-                IsError = messageType == "ERROR" ? true : false  //TODO: rethink logic as error != anomaly
-            };
+                string[] parsedLine = logLine.Split(",");
+                newLogRow = new LogEntry
+                {
+                    MessageType = parsedLine[0].ToLower(),
+                    Message = parsedLine[1],
+                    IsError = parsedLine[2] == "0" ? false : true
+                };
+            }
+            else
+            {
+                int messageTypeLength = logLine.IndexOf(' ');
+                string messageType = logLine.Substring(0, messageTypeLength).Trim().ToLower();
+
+                string message = logLine.Substring(messageTypeLength, logLine.Length - messageTypeLength);
+
+                newLogRow = new LogEntry
+                {
+                    MessageType = messageType.ToLower(),
+                    Message = message,
+                    IsError = false  //not used
+                };
+            }
 
             return newLogRow;
         }
     }
 }
-//Logic:
-//IF anomaly AND InfoType == INFO
-//→ "Unexpected failure message in INFO log"
-
-//IF anomaly AND unknown pattern
-//→ "Rare or unseen log message"
-
-//IF not anomaly
-//→ "Matches known log patterns"

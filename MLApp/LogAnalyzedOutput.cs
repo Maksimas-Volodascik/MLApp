@@ -9,8 +9,7 @@ namespace MLApp
 {
     public class LogAnalyzedOutput
     {
-        public bool IsAnomaly { get; set; }
-        public float Probability { get; set; }
-        public float Score { get; set; }
+        public string PredictedLabel { get; set; }
+        public float[] Score { get; set; }
     }
 }
